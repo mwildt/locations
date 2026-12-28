@@ -15,6 +15,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.halloapp.data.GeoEvent
 import com.example.halloapp.data.GeoPoint
@@ -24,8 +26,11 @@ import com.example.halloapp.location.GeoTrackingService
 import com.example.halloapp.ui.GeoMapView
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
+import java.util.GregorianCalendar
 import java.util.Locale
+import java.util.TimeZone
 
 class MainActivity : ComponentActivity() {
 
@@ -445,24 +450,172 @@ private fun RadiusSlider(label: String, value: Float, onChange: (Float) -> Unit)
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EventsList(events: List<GeoEvent>) {
-    if (events.isEmpty()) {
-        EmptyHint("Noch keine Events. Nähere dich einem markierten Punkt (< 50 m) und entferne dich wieder (> 100 m).")
-        return
+    var selectedDay by remember { mutableStateOf(Day.today()) }
+    var selectedPointId by remember { mutableStateOf<Long?>(null) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    val locationOptions = remember(events) {
+        events.sortedByDescending { it.timestamp }
+            .distinctBy { it.pointId }
+            .map { LocationOption(it.pointId, it.pointName) }
+            .sortedBy { it.name }
     }
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
-        items(events.reversed(), key = { it.id }) { event ->
-            val typeText = if (event.type == "enter") "Betreten" else "Verlassen"
-            ListItem(
-                headlineContent = { Text("$typeText – ${event.pointName}") },
-                supportingContent = {
-                    Text(
-                        "%.0f m – %s".format(event.distance, formatTime(event.timestamp))
-                    )
+    val filteredEvents = remember(events, selectedDay, selectedPointId) {
+        events.filter { event ->
+            event.timestamp.toLocalDay() == selectedDay &&
+                (selectedPointId == null || event.pointId == selectedPointId)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LocationFilter(
+            options = locationOptions,
+            selectedPointId = selectedPointId,
+            onSelect = { selectedPointId = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = { selectedDay = selectedDay.plusDays(-1) },
+                modifier = Modifier.semantics { contentDescription = "Vorheriger Tag" }
+            ) {
+                Text("←")
+            }
+            OutlinedButton(
+                onClick = { showDatePicker = true },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(selectedDay.format(), maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { selectedDay = selectedDay.plusDays(1) },
+                modifier = Modifier.semantics { contentDescription = "Nächster Tag" }
+            ) {
+                Text("→")
+            }
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            if (filteredEvents.isEmpty()) {
+                EmptyHint(
+                    if (events.isEmpty()) {
+                        "Noch keine Events. Nähere dich einem markierten Punkt (< 50 m) und entferne dich wieder (> 100 m)."
+                    } else {
+                        "Keine Events für diese Auswahl."
+                    }
+                )
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(filteredEvents.reversed(), key = { it.id }) { event ->
+                        val typeText = if (event.type == "enter") "Betreten" else "Verlassen"
+                        ListItem(
+                            headlineContent = { Text("$typeText – ${event.pointName}") },
+                            supportingContent = {
+                                Text(
+                                    "%.0f m – %s".format(event.distance, formatTime(event.timestamp))
+                                )
+                            }
+                        )
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = selectedDay.toDatePickerMillis()
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let {
+                            selectedDay = it.toDatePickerDay()
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("Übernehmen")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Abbrechen")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+}
+
+private data class LocationOption(
+    val id: Long,
+    val name: String,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LocationFilter(
+    options: List<LocationOption>,
+    selectedPointId: Long?,
+    onSelect: (Long?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedName = options.firstOrNull { it.id == selectedPointId }?.name ?: "Alle Locations"
+
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        modifier = modifier
+    ) {
+        OutlinedTextField(
+            value = selectedName,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text("Location") },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = Modifier
+                .menuAnchor()
+                .fillMaxWidth()
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text("Alle Locations") },
+                onClick = {
+                    onSelect(null)
+                    expanded = false
                 }
             )
-            HorizontalDivider()
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.name) },
+                    onClick = {
+                        onSelect(option.id)
+                        expanded = false
+                    }
+                )
+            }
         }
     }
 }
@@ -473,6 +626,49 @@ fun EmptyHint(text: String) {
         Text(text, modifier = Modifier.padding(24.dp), style = MaterialTheme.typography.bodyMedium)
     }
 }
+
+private data class Day(
+    val year: Int,
+    val month: Int,
+    val dayOfMonth: Int,
+) {
+    fun plusDays(amount: Int): Day {
+        val calendar = GregorianCalendar(year, month - 1, dayOfMonth)
+        calendar.add(Calendar.DAY_OF_MONTH, amount)
+        return calendar.toDay()
+    }
+
+    fun toDatePickerMillis(): Long = GregorianCalendar(TimeZone.getTimeZone("UTC")).apply {
+        clear()
+        set(year, month - 1, dayOfMonth)
+    }.timeInMillis
+
+    fun format(): String = String.format(
+        Locale.getDefault(),
+        "%02d.%02d.%04d",
+        dayOfMonth,
+        month,
+        year
+    )
+
+    companion object {
+        fun today(): Day = System.currentTimeMillis().toLocalDay()
+    }
+}
+
+private fun Long.toLocalDay(): Day = GregorianCalendar().apply {
+    timeInMillis = this@toLocalDay
+}.toDay()
+
+private fun Long.toDatePickerDay(): Day = GregorianCalendar(TimeZone.getTimeZone("UTC")).apply {
+    timeInMillis = this@toDatePickerDay
+}.toDay()
+
+private fun Calendar.toDay(): Day = Day(
+    year = get(Calendar.YEAR),
+    month = get(Calendar.MONTH) + 1,
+    dayOfMonth = get(Calendar.DAY_OF_MONTH)
+)
 
 private val timeFormat = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault())
 
